@@ -18,8 +18,13 @@
 //	u8  'V'
 //	u32 seq
 //	u16 width, height       picture size in pixels
-//	u8  flags               1 = key frame (starts with SPS and PPS)
-//	... the frame as H.264 Annex B
+//	u8  flags               1 = key frame (starts with SPS and PPS),
+//	                        2 = a sharpen section comes first
+//	[u32 n, n bytes]        the sharpen section, with flag 2 (see Sharpener)
+//	... the frame as H.264 Annex B, possibly empty with flag 2
+//
+// Only viewers that asked for sharpen sections get flag 2; a viewer drops
+// its patches on a frame without one.
 package stream
 
 import (
@@ -110,8 +115,14 @@ func Parse(data []byte) (*Update, error) {
 	return u, nil
 }
 
+const (
+	videoKey     = 1
+	videoSharpen = 2
+)
+
 // MarshalVideo encodes an H.264 frame message into buf, reusing its storage.
-func MarshalVideo(buf []byte, seq uint32, w, h int, key bool, frame []byte) []byte {
+// A non-nil sharpen section goes with it.
+func MarshalVideo(buf []byte, seq uint32, w, h int, key bool, sharpen, frame []byte) []byte {
 	le := binary.LittleEndian
 	buf = append(buf[:0], kindVideo)
 	buf = le.AppendUint32(buf, seq)
@@ -119,9 +130,16 @@ func MarshalVideo(buf []byte, seq uint32, w, h int, key bool, frame []byte) []by
 	buf = le.AppendUint16(buf, uint16(h))
 	flags := byte(0)
 	if key {
-		flags = 1
+		flags |= videoKey
+	}
+	if sharpen != nil {
+		flags |= videoSharpen
 	}
 	buf = append(buf, flags)
+	if sharpen != nil {
+		buf = le.AppendUint32(buf, uint32(len(sharpen)))
+		buf = append(buf, sharpen...)
+	}
 	return append(buf, frame...)
 }
 
@@ -130,20 +148,35 @@ type Video struct {
 	Seq           uint32
 	Width, Height int
 	Key           bool
-	Frame         []byte
+	Sharpen       []byte // the sharpen section, nil without one
+	Frame         []byte // empty when the message only sharpens
 }
 
-// ParseVideo decodes an H.264 frame message. Frame points into data.
+// ParseVideo decodes an H.264 frame message. Frame and Sharpen point into
+// data.
 func ParseVideo(data []byte) (*Video, error) {
+	bad := errors.New("stream: malformed video frame")
 	if len(data) < 10 || data[0] != kindVideo {
-		return nil, errors.New("stream: malformed video frame")
+		return nil, bad
 	}
 	le := binary.LittleEndian
-	return &Video{
+	v := &Video{
 		Seq:    le.Uint32(data[1:]),
 		Width:  int(le.Uint16(data[5:])),
 		Height: int(le.Uint16(data[7:])),
-		Key:    data[9]&1 != 0,
+		Key:    data[9]&videoKey != 0,
 		Frame:  data[10:],
-	}, nil
+	}
+	if data[9]&videoSharpen != 0 {
+		if len(v.Frame) < 4 {
+			return nil, bad
+		}
+		n := int(le.Uint32(v.Frame))
+		if len(v.Frame)-4 < n {
+			return nil, bad
+		}
+		v.Sharpen = v.Frame[4 : 4+n : 4+n]
+		v.Frame = v.Frame[4+n:]
+	}
+	return v, nil
 }

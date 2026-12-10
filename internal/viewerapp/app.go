@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/draw"
 	"image/jpeg"
+	"image/png"
 	"log"
 	"os"
 	"slices"
@@ -93,6 +94,10 @@ type app struct {
 	mode      int
 	videoTex  uintptr
 	videoSize image.Point
+	// patchTex holds the host's lossless patches over still areas of the
+	// video (full colour, where video has half); 0 while there are none.
+	patchTex  uintptr
+	patchSize image.Point
 	tileTex   uintptr
 	tileSize  image.Point
 	acks      []uint32
@@ -283,8 +288,8 @@ func (a *app) handle(ev *sdlEvent) {
 		a.dirty = true
 	case sdlRenderReset, sdlRenderReset + 1:
 		// Textures may be gone with the GPU context; start from a full frame.
-		a.videoTex, a.tileTex, a.formTex, a.noticeTex = 0, 0, 0, 0
-		a.videoSize, a.tileSize = image.Point{}, image.Point{}
+		a.videoTex, a.tileTex, a.formTex, a.noticeTex, a.patchTex = 0, 0, 0, 0, 0
+		a.videoSize, a.tileSize, a.patchSize = image.Point{}, image.Point{}, image.Point{}
 		a.mode = modeNone
 		if a.connected {
 			a.client.Refresh(a.dec != nil)
@@ -594,6 +599,7 @@ func (a *app) disconnect(status string) {
 	a.client, a.cancel, a.connected = nil, nil, false
 	a.capture(false)
 	a.stopDecoder()
+	a.dropPatches()
 	a.setCursor("default")
 	a.mode = modeNone
 	a.acks = a.acks[:0]
@@ -706,7 +712,15 @@ func (a *app) videoFrame(data []byte) bool {
 		return false
 	}
 	a.acks = append(a.acks, v.Seq)
-	if a.dec == nil || a.needKey && !v.Key {
+	if a.dec == nil {
+		return false
+	}
+	if v.Sharpen == nil {
+		a.dropPatches()
+	} else {
+		a.sharpen(v)
+	}
+	if len(v.Frame) == 0 || a.needKey && !v.Key {
 		return false
 	}
 	a.needKey = false
@@ -727,6 +741,88 @@ func (a *app) videoFrame(data []byte) bool {
 	}
 	a.frames++
 	return got
+}
+
+// sharpen applies a sharpen section to the patches over the video.
+func (a *app) sharpen(v *stream.Video) {
+	sh, err := stream.ParseSharpen(v.Sharpen)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	size := image.Pt(v.Width, v.Height)
+	if sh.ClearAll || a.patchSize != size {
+		a.dropPatches()
+	}
+	bounds := image.Rectangle{Max: size}
+	if a.patchTex != 0 {
+		for _, r := range sh.Clear {
+			a.patchRect(r.Intersect(bounds), nil)
+		}
+	}
+	if len(sh.Draw) == 0 {
+		a.dirty = true
+		return
+	}
+	if a.patchTex == 0 {
+		a.patchTex = sdl.CreateTexture(a.ren, sdlPixelFormatABGR8888, sdlTextureStreaming, int32(size.X), int32(size.Y))
+		if a.patchTex == 0 {
+			log.Printf("patch texture: %s", sdl.GetError())
+			return
+		}
+		sdl.SetTextureBlendMode(a.patchTex, sdlBlendBlend)
+		sdl.SetTextureScaleMode(a.patchTex, sdlScaleLinear)
+		a.patchSize = size
+		// A new streaming texture holds garbage: start see-through.
+		a.patchRect(bounds, nil)
+	}
+	imgs := make([]*image.RGBA, len(sh.Draw))
+	var wg sync.WaitGroup
+	for i, p := range sh.Draw {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			src, err := png.Decode(bytes.NewReader(p.PNG))
+			if err != nil {
+				return
+			}
+			img, ok := src.(*image.RGBA)
+			if !ok {
+				img = image.NewRGBA(src.Bounds())
+				draw.Draw(img, img.Rect, src, src.Bounds().Min, draw.Src)
+			}
+			imgs[i] = img
+		}()
+	}
+	wg.Wait()
+	for i, p := range sh.Draw {
+		if img := imgs[i]; img != nil && img.Rect.Size() == p.Size() && p.In(bounds) {
+			a.patchRect(p.Rectangle, img)
+		}
+	}
+	a.dirty = true
+}
+
+// patchRect writes img into r of the patch texture, or makes r
+// see-through when img is nil.
+func (a *app) patchRect(r image.Rectangle, img *image.RGBA) {
+	if r.Empty() {
+		return
+	}
+	if img == nil {
+		img = &image.RGBA{Pix: make([]byte, r.Dx()*r.Dy()*4), Stride: r.Dx() * 4, Rect: image.Rectangle{Max: r.Size()}}
+	}
+	rect := sdlRect{int32(r.Min.X), int32(r.Min.Y), int32(r.Dx()), int32(r.Dy())}
+	sdl.UpdateTexture(a.patchTex, &rect, unsafe.Pointer(&img.Pix[0]), int32(img.Stride))
+}
+
+// dropPatches leaves the plain video showing.
+func (a *app) dropPatches() {
+	if a.patchTex != 0 {
+		sdl.DestroyTexture(a.patchTex)
+		a.patchTex, a.patchSize = 0, image.Point{}
+		a.dirty = true
+	}
 }
 
 func (a *app) showPicture() {
@@ -1173,6 +1269,9 @@ func (a *app) render() {
 			src := a.placePicture(size, out)
 			d := sdlRect{int32(a.dst.Min.X), int32(a.dst.Min.Y), int32(a.dst.Dx()), int32(a.dst.Dy())}
 			sdl.RenderCopy(a.ren, tex, src, &d)
+			if a.mode == modeVideo && a.patchTex != 0 && a.patchSize == size {
+				sdl.RenderCopy(a.ren, a.patchTex, src, &d)
+			}
 			a.drawSelection()
 		}
 		a.drawToolbar(out)

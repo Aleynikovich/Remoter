@@ -262,6 +262,7 @@ type viewerState struct {
 	lastAck time.Time
 	video   bool
 	maxSide int       // widest picture side it decodes
+	sharpen bool      // draws sharpen sections
 	full    time.Time // when its window filled up, zero while it has room
 	// blocked adds up how long the viewer has held the stream back since
 	// blockedFrom. Holding it back for lagAfter of a lagPeriod marks it
@@ -306,12 +307,12 @@ func (f *flow) poke() {
 }
 
 // join starts streaming to a viewer, beginning with a full update.
-func (f *flow) join(viewer string, video bool, maxSide int) {
+func (f *flow) join(viewer string, video bool, maxSide int, sharpen bool) {
 	if maxSide <= 0 {
 		maxSide = protocol.DefaultVideoSide
 	}
 	f.mu.Lock()
-	f.viewers[viewer] = &viewerState{acked: f.seq, lastAck: time.Now(), video: video, maxSide: maxSide}
+	f.viewers[viewer] = &viewerState{acked: f.seq, lastAck: time.Now(), video: video, maxSide: maxSide, sharpen: sharpen}
 	f.full = true
 	f.mu.Unlock()
 	f.poke()
@@ -410,6 +411,22 @@ func (f *flow) allVideo() bool {
 	defer f.mu.Unlock()
 	for _, v := range f.viewers {
 		if !v.video {
+			return false
+		}
+	}
+	return len(f.viewers) > 0
+}
+
+// sharpen reports whether every viewer draws sharpen sections, and none
+// asked for data saver.
+func (f *flow) sharpen() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.savers) > 0 {
+		return false
+	}
+	for _, v := range f.viewers {
+		if !v.sharpen {
 			return false
 		}
 	}
@@ -622,7 +639,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				return err
 			}
 		case protocol.TypeRefresh:
-			a.flow.join(m.Viewer, m.Video, m.MaxVideo)
+			a.flow.join(m.Viewer, m.Video, m.MaxVideo, m.Sharpen)
 			if err := a.sendDisplays(ctx, conn); err != nil {
 				return err
 			}
@@ -906,8 +923,9 @@ type streamer struct {
 	usingVideo bool
 	// quality and refine are the JPEG qualities when data saver is off.
 	quality, refine int
-	scaled          *image.RGBA // the capture shrunk to the quality's scale
-	prev            []byte      // last capture, to skip encoding a still screen
+	scaled          *image.RGBA       // the capture shrunk to the quality's scale
+	sharp           *stream.Sharpener // nil while not every viewer takes sharpen sections
+	prev            []byte            // last capture, to skip encoding a still screen
 	changed         time.Time
 }
 
@@ -946,11 +964,12 @@ func (s *streamer) encode(src image.Image, seq uint32, full bool) ([]byte, error
 
 	// Skip a still screen, but only after it has had time to sharpen.
 	now := time.Now()
-	if !bytesEqualRGBA(s.prev, img) {
+	moved := !bytesEqualRGBA(s.prev, img)
+	if moved {
 		s.changed = now
 		s.prev = copyRGBA(s.prev, img)
 	} else if !full && now.Sub(s.changed) > videoSettle {
-		return nil, nil
+		return s.sharpenOnly(seq, now), nil
 	}
 
 	start := time.Now()
@@ -980,6 +999,19 @@ func (s *streamer) encode(src image.Image, seq uint32, full bool) ([]byte, error
 		full = true
 	}
 
+	vw, vh := s.video.Size()
+	if s.a.flow.sharpen() {
+		fresh := s.sharp == nil
+		if fresh {
+			s.sharp = &stream.Sharpener{After: sharpenAfter, MaxPixels: sharpenPixels}
+		}
+		if moved || full || fresh {
+			s.sharp.Note(img.SubImage(image.Rectangle{Min: img.Rect.Min, Max: img.Rect.Min.Add(image.Pt(vw, vh))}).(*image.RGBA), full, now)
+		}
+	} else {
+		s.sharp = nil
+	}
+
 	data, key, err := s.video.Encode(img, full)
 	s.a.res.encoded(time.Since(start), time.Now())
 	if err != nil {
@@ -988,16 +1020,58 @@ func (s *streamer) encode(src image.Image, seq uint32, full bool) ([]byte, error
 		s.closeVideo()
 		return s.encode(img, seq, true)
 	}
-	if data == nil {
-		if full {
-			// A dropped key frame would leave new viewers blank.
-			s.a.flow.refresh()
-		}
+	if data == nil && full {
+		// A dropped key frame would leave new viewers blank.
+		s.a.flow.refresh()
+	}
+	section := s.section(now)
+	if data == nil && section == nil {
 		return nil, nil
 	}
-	vw, vh := s.video.Size()
-	s.buf = stream.MarshalVideo(s.buf, seq, vw, vh, key, data)
+	s.buf = stream.MarshalVideo(s.buf, seq, vw, vh, key, section, data)
 	return s.buf, nil
+}
+
+// Sharpen sections put full colour back into areas of the picture that
+// have been still for sharpenAfter, at most sharpenPixels per update so a
+// slow link is not held up for long.
+const (
+	sharpenAfter  = 300 * time.Millisecond
+	sharpenPixels = 1 << 20
+)
+
+// section returns the sharpen section to send now, or nil.
+func (s *streamer) section(now time.Time) []byte {
+	if s.sharp == nil {
+		return nil
+	}
+	sec, err := s.sharp.Section(now)
+	if err != nil {
+		log.Printf("sharpening off for now: %v", err)
+		s.sharp = nil
+		return nil
+	}
+	return sec
+}
+
+// sharpenOnly returns an update with no video frame, only the patches a
+// still screen still needs, or nil when it needs none.
+func (s *streamer) sharpenOnly(seq uint32, now time.Time) []byte {
+	if s.video == nil || s.sharp == nil {
+		return nil
+	}
+	if !s.a.flow.sharpen() {
+		// The next frame, without a section, makes viewers drop patches.
+		s.sharp = nil
+		return nil
+	}
+	sec := s.section(now)
+	if sec == nil {
+		return nil
+	}
+	vw, vh := s.video.Size()
+	s.buf = stream.MarshalVideo(s.buf, seq, vw, vh, false, sec, nil)
+	return s.buf
 }
 
 // Video stays within H.264 level 5.1's frame size, which every monitor side
@@ -1026,6 +1100,7 @@ func (s *streamer) closeVideo() {
 		s.video = nil
 	}
 	s.prev = nil
+	s.sharp = nil
 }
 
 func toRGBA(src image.Image) *image.RGBA {

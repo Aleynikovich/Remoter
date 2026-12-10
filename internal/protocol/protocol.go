@@ -110,6 +110,9 @@ type Message struct {
 	// MaxVideo, on TypeRefresh, is the widest picture side in pixels the
 	// viewer decodes; 0 means DefaultVideoSide.
 	MaxVideo int `json:"max_video,omitempty"`
+	// Sharpen is set on TypeRefresh when the viewer draws the lossless
+	// patches of sharpen sections over video (see stream.Sharpener).
+	Sharpen bool `json:"sharpen,omitempty"`
 }
 
 // Picture sides video may have. Hardware decoders (phones, browsers) stop

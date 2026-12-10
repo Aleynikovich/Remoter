@@ -148,11 +148,13 @@ func (c *Client) Ack(seq uint32) {
 }
 
 // Refresh asks for a complete picture, as H.264 when video is set. The
-// desktop viewer decodes H.264 in software, which takes wide pictures.
+// desktop viewer decodes H.264 in software, which takes wide pictures, and
+// draws sharpen sections for full colour in still areas.
 func (c *Client) Refresh(video bool) {
 	m := protocol.Message{Type: protocol.TypeRefresh, Video: video}
 	if video {
 		m.MaxVideo = protocol.SoftwareVideoSide
+		m.Sharpen = true
 	}
 	c.Send(m)
 }
