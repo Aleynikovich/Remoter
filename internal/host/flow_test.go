@@ -7,8 +7,8 @@ import (
 
 func TestSlowViewerDoesNotFreezeOthers(t *testing.T) {
 	f := flow{viewers: make(map[string]*viewerState), wake: make(chan struct{}, 1)}
-	f.join("fast", true)
-	f.join("slow", true)
+	f.join("fast", true, 0)
+	f.join("slow", true, 0)
 	for seq := uint32(1); seq <= window; seq++ {
 		if !f.ready() {
 			t.Fatalf("not ready before update %d", seq)
@@ -34,8 +34,8 @@ func TestSlowViewerDoesNotFreezeOthers(t *testing.T) {
 
 func TestLaggingViewerStaysIgnoredUntilCaughtUp(t *testing.T) {
 	f := flow{viewers: make(map[string]*viewerState), wake: make(chan struct{}, 1)}
-	f.join("fast", true)
-	f.join("phone", true)
+	f.join("fast", true, 0)
+	f.join("phone", true, 0)
 	seq := uint32(0)
 	send := func() {
 		seq++
@@ -71,8 +71,8 @@ func TestLaggingViewerStaysIgnoredUntilCaughtUp(t *testing.T) {
 // three frames per burst.
 func TestBurstyAckerIsNotWaitedFor(t *testing.T) {
 	f := flow{viewers: make(map[string]*viewerState), wake: make(chan struct{}, 1)}
-	f.join("fast", true)
-	f.join("bursty", true)
+	f.join("fast", true, 0)
+	f.join("bursty", true, 0)
 	start := time.Now()
 	now := start
 	seq := uint32(0)
@@ -97,7 +97,7 @@ func TestBurstyAckerIsNotWaitedFor(t *testing.T) {
 // bandwidth to spare, the host must not send only a window per round trip.
 func TestLongLinkKeepsTheFrameRate(t *testing.T) {
 	f := flow{viewers: make(map[string]*viewerState), wake: make(chan struct{}, 1)}
-	f.join("far", true)
+	f.join("far", true, 0)
 	const rtt = 500 * time.Millisecond
 	start := time.Now()
 	seq := uint32(0)

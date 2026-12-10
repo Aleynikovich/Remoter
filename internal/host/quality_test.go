@@ -3,6 +3,8 @@ package host
 import (
 	"testing"
 	"time"
+
+	"github.com/aleynikovich/remoter/internal/protocol"
 )
 
 // encodeAt feeds q frames whose encoding time grows with the pixel count,
@@ -93,19 +95,25 @@ func TestAutoQualityShrinksOnASlowLink(t *testing.T) {
 }
 
 func TestVideoSize(t *testing.T) {
-	for _, c := range []struct{ w, h, scale, ww, wh int }{
-		{3200, 1800, 100, 3200, 1800},
-		{3200, 1800, 75, 2400, 1350},
-		{5120, 1800, 100, 4096, 1440},
-		{5120, 1800, 50, 2560, 900},
-		{3200, 3600, 100, 2896, 3258},
+	const hw, sw = protocol.DefaultVideoSide, protocol.SoftwareVideoSide
+	for _, c := range []struct{ w, h, scale, side, ww, wh int }{
+		{3200, 1800, 100, hw, 3200, 1800},
+		{3200, 1800, 75, hw, 2400, 1350},
+		{5120, 1800, 100, hw, 4096, 1440},
+		{5120, 1800, 50, hw, 2560, 900},
+		{3200, 3600, 100, hw, 2896, 3258},
+		// A viewer that decodes in software gets a super-wide monitor
+		// at its own resolution.
+		{5120, 1440, 100, sw, 5120, 1440},
+		{5120, 1440, 100, hw, 4096, 1152},
+		{7680, 2160, 100, sw, 5792, 1628},
 	} {
-		w, h := videoSize(c.w, c.h, c.scale)
+		w, h := videoSize(c.w, c.h, c.scale, c.side)
 		if w != c.ww || h != c.wh {
-			t.Errorf("videoSize(%d, %d, %d) = %dx%d, want %dx%d", c.w, c.h, c.scale, w, h, c.ww, c.wh)
+			t.Errorf("videoSize(%d, %d, %d, %d) = %dx%d, want %dx%d", c.w, c.h, c.scale, c.side, w, h, c.ww, c.wh)
 		}
-		if w > maxVideoSide || h > maxVideoSide || w*h > maxVideoArea {
-			t.Errorf("videoSize(%d, %d, %d) = %dx%d, over the limits", c.w, c.h, c.scale, w, h)
+		if w > c.side || h > c.side || w*h > maxVideoArea {
+			t.Errorf("videoSize(%d, %d, %d, %d) = %dx%d, over the limits", c.w, c.h, c.scale, c.side, w, h)
 		}
 	}
 }

@@ -147,9 +147,14 @@ func (c *Client) Ack(seq uint32) {
 	c.Send(protocol.Message{Type: protocol.TypeAck, Seq: seq})
 }
 
-// Refresh asks for a complete picture, as H.264 when video is set.
+// Refresh asks for a complete picture, as H.264 when video is set. The
+// desktop viewer decodes H.264 in software, which takes wide pictures.
 func (c *Client) Refresh(video bool) {
-	c.Send(protocol.Message{Type: protocol.TypeRefresh, Video: video})
+	m := protocol.Message{Type: protocol.TypeRefresh, Video: video}
+	if video {
+		m.MaxVideo = protocol.SoftwareVideoSide
+	}
+	c.Send(m)
 }
 
 func (c *Client) emit(e Event) {

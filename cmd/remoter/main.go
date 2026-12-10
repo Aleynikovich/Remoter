@@ -66,7 +66,7 @@ func main() {
 	flag.BoolVar(&ho.viewOnly, "view-only", false, "let viewers watch but not control this computer")
 	flag.BoolVar(&ho.noClipboard, "no-clipboard", false, "do not share the clipboard with viewers")
 	flag.BoolVar(&ho.noVideo, "no-video", false, "send JPEG images instead of H.264 video")
-	flag.IntVar(&ho.kbps, "bitrate", 8000, "H.264 target bit rate in kbit/s")
+	flag.IntVar(&ho.kbps, "bitrate", 0, "H.264 target bit rate in kbit/s, 0 to set it by picture size")
 	noUpdate := flag.Bool("no-update", false, "do not update automatically")
 	checkEvery := flag.Duration("update-interval", 2*time.Minute, "how often to look for a new version")
 	showVersion := flag.Bool("version", false, "print the version and exit")

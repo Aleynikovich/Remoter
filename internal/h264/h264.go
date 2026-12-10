@@ -165,7 +165,11 @@ func NewEncoder(w, h, kbps, fps int) (*Encoder, error) {
 		return nil, fmt.Errorf("h264: GetDefaultParams failed (%d)", r)
 	}
 	le := binary.LittleEndian
+	// Big pictures need more threads to encode in a frame's time.
 	threads := min(max(runtime.NumCPU()/2, 1), 4)
+	if w*h > 4_000_000 {
+		threads = min(max(runtime.NumCPU()/2, 1), 8)
+	}
 	bps := uint32(kbps * 1000)
 	le.PutUint32(p[0:], usageScreenRealTime)
 	le.PutUint32(p[4:], uint32(w))

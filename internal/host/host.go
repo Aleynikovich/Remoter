@@ -261,6 +261,7 @@ type viewerState struct {
 	acked   uint32
 	lastAck time.Time
 	video   bool
+	maxSide int       // widest picture side it decodes
 	full    time.Time // when its window filled up, zero while it has room
 	// blocked adds up how long the viewer has held the stream back since
 	// blockedFrom. Holding it back for lagAfter of a lagPeriod marks it
@@ -305,9 +306,12 @@ func (f *flow) poke() {
 }
 
 // join starts streaming to a viewer, beginning with a full update.
-func (f *flow) join(viewer string, video bool) {
+func (f *flow) join(viewer string, video bool, maxSide int) {
+	if maxSide <= 0 {
+		maxSide = protocol.DefaultVideoSide
+	}
 	f.mu.Lock()
-	f.viewers[viewer] = &viewerState{acked: f.seq, lastAck: time.Now(), video: video}
+	f.viewers[viewer] = &viewerState{acked: f.seq, lastAck: time.Now(), video: video, maxSide: maxSide}
 	f.full = true
 	f.mu.Unlock()
 	f.poke()
@@ -410,6 +414,17 @@ func (f *flow) allVideo() bool {
 		}
 	}
 	return len(f.viewers) > 0
+}
+
+// videoSide is the widest picture side every viewer decodes.
+func (f *flow) videoSide() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	side := protocol.SoftwareVideoSide
+	for _, v := range f.viewers {
+		side = min(side, v.maxSide)
+	}
+	return side
 }
 
 // watched reports whether any viewer is streaming.
@@ -607,7 +622,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				return err
 			}
 		case protocol.TypeRefresh:
-			a.flow.join(m.Viewer, m.Video)
+			a.flow.join(m.Viewer, m.Video, m.MaxVideo)
 			if err := a.sendDisplays(ctx, conn); err != nil {
 				return err
 			}
@@ -939,7 +954,7 @@ func (s *streamer) encode(src image.Image, seq uint32, full bool) ([]byte, error
 	}
 
 	start := time.Now()
-	if w, h := videoSize(img.Rect.Dx(), img.Rect.Dy(), s.a.scale()); w != img.Rect.Dx() || h != img.Rect.Dy() {
+	if w, h := videoSize(img.Rect.Dx(), img.Rect.Dy(), s.a.scale(), s.a.flow.videoSide()); w != img.Rect.Dx() || h != img.Rect.Dy() {
 		s.scaled = stream.Downscale(s.scaled, img, w, h)
 		img = s.scaled
 	}
@@ -985,20 +1000,17 @@ func (s *streamer) encode(src image.Image, seq uint32, full bool) ([]byte, error
 	return s.buf, nil
 }
 
-// Hardware encoders and phone decoders stop at about 4096 pixels across
-// and H.264 level 5.1's frame size, which every monitor side by side can
-// pass.
-const (
-	maxVideoSide = 4096
-	maxVideoArea = 4096 * 2304
-)
+// Video stays within H.264 level 5.1's frame size, which every monitor side
+// by side can pass, and at most side pixels across: what every viewer
+// decodes. Hardware encoders that refuse a size leave it to the CPU.
+const maxVideoArea = 4096 * 2304
 
 // VideoSize is the size a w×h capture is encoded at, at scale percent of
 // full resolution and within the limits above.
-func VideoSize(w, h, scale int) (int, int) { return videoSize(w, h, scale) }
+func VideoSize(w, h, scale, side int) (int, int) { return videoSize(w, h, scale, side) }
 
-func videoSize(w, h, scale int) (int, int) {
-	limit := min(maxVideoSide/float64(w), maxVideoSide/float64(h), math.Sqrt(maxVideoArea/float64(w*h)))
+func videoSize(w, h, scale, side int) (int, int) {
+	limit := min(float64(side)/float64(w), float64(side)/float64(h), math.Sqrt(maxVideoArea/float64(w*h)))
 	if limit < float64(scale)/100 {
 		return max(int(float64(w)*limit)&^1, 16), max(int(float64(h)*limit)&^1, 16)
 	}

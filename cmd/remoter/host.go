@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -124,8 +123,12 @@ func newAgent(o hostOptions) *host.Agent {
 			if o.fps > 0 {
 				fps = fmt.Sprint(o.fps)
 			}
-			return fmt.Sprintf("Remoter %s on %s/%s, %d CPUs, administrator %v\nsettings: fps %s, bitrate %d kbit/s, JPEG quality %d, display %d, video off %v\nvideo encoder: %s\n--- recent log ---\n%s",
-				version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), isAdmin(), fps, o.kbps, o.quality, o.display, o.noVideo, enc, diag.Log)
+			bitrate := "auto by picture size"
+			if o.kbps > 0 {
+				bitrate = fmt.Sprintf("%d kbit/s", o.kbps)
+			}
+			return fmt.Sprintf("Remoter %s on %s/%s, %d CPUs, administrator %v\nsettings: fps %s, bitrate %s, JPEG quality %d, display %d, video off %v\nvideo encoder: %s\n--- recent log ---\n%s",
+				version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), isAdmin(), fps, bitrate, o.quality, o.display, o.noVideo, enc, diag.Log)
 		},
 		OnRegistered: func(id string) {
 			if id == shown {
@@ -151,7 +154,7 @@ func newAgent(o hostOptions) *host.Agent {
 		}()
 		a.VideoStatus = func() string { return status.Load().(string) }
 		cpu := func(w, h, kbps int) (host.VideoEncoder, error) {
-			e, err := h264.NewEncoder(w, h, cmp.Or(kbps, o.kbps), o.fps)
+			e, err := h264.NewEncoder(w, h, videoKbps(w, h, kbps, o.kbps), o.fps)
 			if err == nil {
 				videoEncoder.Store("OpenH264 on the CPU")
 			}
@@ -165,7 +168,7 @@ func newAgent(o hostOptions) *host.Agent {
 			if _, failed := gpuFailed.Load(size); failed {
 				return cpu(w, h, kbps)
 			}
-			e, err := mf.NewEncoder(w, h, cmp.Or(kbps, o.kbps))
+			e, err := mf.NewEncoder(w, h, videoKbps(w, h, kbps, o.kbps))
 			if err != nil {
 				// Only this size: Auto may well pick one the GPU takes.
 				log.Printf("GPU H.264 encoder cannot do %dx%d, using the CPU for it: %v", w, h, err)
@@ -377,14 +380,38 @@ func (c closedVideo) Encode(*image.RGBA, bool) ([]byte, bool, error) {
 var gpuFailed sync.Map
 
 // testSizes lists, as WxH, the sizes video of a capture of r is encoded at
-// at full resolution and two of Auto's steps.
+// at full resolution and two of Auto's steps, for desktop viewers and then
+// for phones and browsers.
 func testSizes(r image.Rectangle) []string {
 	var sizes []string
-	for _, scale := range []int{100, 75, 50} {
-		w, h := host.VideoSize(r.Dx(), r.Dy(), scale)
-		if s := fmt.Sprintf("%dx%d", w&^1, h&^1); !slices.Contains(sizes, s) {
-			sizes = append(sizes, s)
+	for _, side := range []int{protocol.SoftwareVideoSide, protocol.DefaultVideoSide} {
+		for _, scale := range []int{100, 75, 50} {
+			w, h := host.VideoSize(r.Dx(), r.Dy(), scale, side)
+			if s := fmt.Sprintf("%dx%d", w&^1, h&^1); !slices.Contains(sizes, s) {
+				sizes = append(sizes, s)
+			}
 		}
 	}
 	return sizes
 }
+
+// videoKbps is the bit rate to encode w×h video at: kbps when the stream
+// asks for one (data saver), the -bitrate flag when set, and otherwise
+// kbpsPer1080p for each 1920x1080 worth of pixels, so a big screen gets
+// the bits to stay sharp while things move. On a slow link Auto shrinks
+// the picture, and the bit rate with it.
+func videoKbps(w, h, kbps, flag int) int {
+	if kbps > 0 {
+		return kbps
+	}
+	if flag > 0 {
+		return flag
+	}
+	return min(maxAutoKbps, max(minAutoKbps, kbpsPer1080p*w*h/(1920*1080)))
+}
+
+const (
+	kbpsPer1080p = 12000
+	minAutoKbps  = 8000
+	maxAutoKbps  = 60000
+)

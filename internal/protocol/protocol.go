@@ -107,7 +107,19 @@ type Message struct {
 	Screens  []Rect  `json:"screens,omitempty"`
 	// Video is set on TypeRefresh when the viewer can decode H.264.
 	Video bool `json:"video,omitempty"`
+	// MaxVideo, on TypeRefresh, is the widest picture side in pixels the
+	// viewer decodes; 0 means DefaultVideoSide.
+	MaxVideo int `json:"max_video,omitempty"`
 }
+
+// Picture sides video may have. Hardware decoders (phones, browsers) stop
+// at about DefaultVideoSide pixels across; software decoders such as the
+// desktop viewer's go to SoftwareVideoSide, so a 5120x1440 monitor can go
+// out at its own resolution.
+const (
+	DefaultVideoSide  = 4096
+	SoftwareVideoSide = 8192
+)
 
 // FromViewer reports whether the relay should pass a viewer message of this
 // type on to the host.
