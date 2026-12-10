@@ -77,7 +77,7 @@ func (s *windowsSource) CaptureWait(wait time.Duration) (img image.Image, fresh 
 			s.note(fmt.Sprintf("screen capture: GDI (desktop duplication unavailable: %v)", err))
 		} else {
 			s.dxgi = d
-			s.note(fmt.Sprintf("screen capture: DXGI desktop duplication, %dx%d", d.bounds.Dx(), d.bounds.Dy()))
+			s.note(fmt.Sprintf("screen capture: DXGI desktop duplication, %dx%d, %s", d.bounds.Dx(), d.bounds.Dy(), d.mode))
 		}
 	}
 	if s.dxgi != nil {
@@ -126,6 +126,7 @@ var (
 
 	iidIDXGIFactory1  = guid{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	iidIDXGIOutput1   = guid{0x00cddea8, 0x939b, 0x4b83, [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
+	iidIDXGIOutput5   = guid{0x80a07424, 0xab52, 0x42eb, [8]byte{0x83, 0x3c, 0x0c, 0x42, 0xfd, 0x28, 0x2d, 0x98}}
 	iidID3D11Texture2 = guid{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
 
 	errAccessLost = errors.New("desktop duplication access lost")
@@ -147,8 +148,10 @@ const (
 	vAdapterEnumOutputs  = 7  // IDXGIAdapter
 	vOutputGetDesc       = 7  // IDXGIOutput
 	vOutputDuplicate     = 22 // IDXGIOutput1::DuplicateOutput
+	vOutputDuplicate1    = 26 // IDXGIOutput5::DuplicateOutput1
 
-	vDupAcquireNextFrame = 8  // IDXGIOutputDuplication
+	vDupGetDesc          = 7  // IDXGIOutputDuplication
+	vDupAcquireNextFrame = 8  //
 	vDupReleaseFrame     = 14 //
 
 	vDeviceCreateTexture2D = 5  // ID3D11Device
@@ -163,6 +166,8 @@ const (
 	driverTypeUnknown  = 0
 	sdkVersion         = 7
 	formatB8G8R8A8     = 87
+	formatRGBA16Float  = 10 // DXGI_FORMAT_R16G16B16A16_FLOAT: scRGB, what HDR desktops are
+	duplDescSize       = 36 // DXGI_OUTDUPL_DESC
 	usageStaging       = 3
 	cpuAccessRead      = 0x20000
 	mapRead            = 1
@@ -190,6 +195,13 @@ func release(obj *unsafe.Pointer) {
 
 type dxgi struct {
 	bounds  image.Rectangle
+	format  uint32      // of the frames: formatB8G8R8A8 or formatRGBA16Float
+	gdiName [32]uint16  // the output's GDI device name, to look up its SDR white
+	sdr     float64     // SDR white as a multiple of 80 nits, for HDR frames
+	sdrAt   time.Time   // when sdr was looked up
+	table   *scRGBTable // HDR frames to SDR colours at sdr
+	mode    string      // how frames come, for the log
+
 	device  unsafe.Pointer // ID3D11Device
 	context unsafe.Pointer // ID3D11DeviceContext
 	dup     unsafe.Pointer // IDXGIOutputDuplication
@@ -221,6 +233,7 @@ func newDXGI(display int) (d *dxgi, err error) {
 
 	// Find the adapter and output whose desktop area is the display.
 	var adapter, output unsafe.Pointer
+	var device [32]uint16
 	for i := 0; ; i++ {
 		var a unsafe.Pointer
 		if hr := comCall(factory, vFactoryEnumAdapters, uintptr(i), uintptr(unsafe.Pointer(&a))); hr != 0 {
@@ -238,6 +251,7 @@ func newDXGI(display int) (d *dxgi, err error) {
 				rotation := *(*uint32)(unsafe.Pointer(&desc[84]))
 				if r == want && rotation <= rotationIdentity {
 					adapter, output = a, o
+					device = *(*[32]uint16)(unsafe.Pointer(&desc[0]))
 					break
 				}
 			}
@@ -254,7 +268,7 @@ func newDXGI(display int) (d *dxgi, err error) {
 	defer release(&adapter)
 	defer release(&output)
 
-	d = &dxgi{bounds: want}
+	d = &dxgi{bounds: want, gdiName: device}
 	defer func() {
 		if err != nil {
 			d.Close()
@@ -264,19 +278,55 @@ func newDXGI(display int) (d *dxgi, err error) {
 		uintptr(unsafe.Pointer(&d.device)), 0, uintptr(unsafe.Pointer(&d.context))); r != 0 {
 		return nil, fmt.Errorf("D3D11CreateDevice: %#x", uint32(r))
 	}
-	var output1 unsafe.Pointer
-	if hr := comCall(output, vQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1))); hr != 0 {
-		return nil, fmt.Errorf("IDXGIOutput1: %#x", hr)
+	// With HDR on, the old DuplicateOutput hands out the desktop squeezed
+	// into 8 bits without regard for the SDR brightness, which looks far
+	// too dark or washed out. DuplicateOutput1 can hand out the scRGB the
+	// desktop is composed in, which capture turns into SDR colours itself.
+	// It returns 8-bit frames as before while HDR is off.
+	d.format = formatB8G8R8A8
+	d.mode = "8-bit"
+	var output5 unsafe.Pointer
+	if comCall(output, vQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIOutput5)), uintptr(unsafe.Pointer(&output5))) == 0 {
+		formats := [2]uint32{formatRGBA16Float, formatB8G8R8A8}
+		hr := comCall(output5, vOutputDuplicate1, uintptr(d.device), 0, uintptr(len(formats)), uintptr(unsafe.Pointer(&formats[0])), uintptr(unsafe.Pointer(&d.dup)))
+		release(&output5)
+		if hr != 0 {
+			d.dup = nil
+			d.mode = fmt.Sprintf("8-bit (DuplicateOutput1: %#x)", hr)
+		}
 	}
-	defer release(&output1)
-	if hr := comCall(output1, vOutputDuplicate, uintptr(d.device), uintptr(unsafe.Pointer(&d.dup))); hr != 0 {
-		return nil, fmt.Errorf("DuplicateOutput: %#x", hr)
+	if d.dup != nil {
+		var dd [duplDescSize]byte
+		comCall(d.dup, vDupGetDesc, uintptr(unsafe.Pointer(&dd[0])))
+		switch f := *(*uint32)(unsafe.Pointer(&dd[16])); f { // ModeDesc.Format
+		case formatB8G8R8A8:
+		case formatRGBA16Float:
+			d.format = formatRGBA16Float
+			d.mode = "HDR"
+		default:
+			release(&d.dup)
+			d.mode = fmt.Sprintf("8-bit (DuplicateOutput1 gave format %d)", f)
+		}
+	}
+	if d.dup == nil {
+		var output1 unsafe.Pointer
+		if hr := comCall(output, vQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIOutput1)), uintptr(unsafe.Pointer(&output1))); hr != 0 {
+			return nil, fmt.Errorf("IDXGIOutput1: %#x", hr)
+		}
+		defer release(&output1)
+		if hr := comCall(output1, vOutputDuplicate, uintptr(d.device), uintptr(unsafe.Pointer(&d.dup))); hr != 0 {
+			return nil, fmt.Errorf("DuplicateOutput: %#x", hr)
+		}
+	}
+	if d.format == formatRGBA16Float {
+		d.updateSDR()
+		d.mode = fmt.Sprintf("HDR, shown at its SDR white of %.0f nits", d.sdr*80)
 	}
 
 	w, h := want.Dx(), want.Dy()
 	var desc [texture2DDescSize]byte
 	le := (*[11]uint32)(unsafe.Pointer(&desc[0]))
-	*le = [11]uint32{uint32(w), uint32(h), 1, 1, formatB8G8R8A8, 1, 0, usageStaging, 0, cpuAccessRead, 0}
+	*le = [11]uint32{uint32(w), uint32(h), 1, 1, d.format, 1, 0, usageStaging, 0, cpuAccessRead, 0}
 	if hr := comCall(d.device, vDeviceCreateTexture2D, uintptr(unsafe.Pointer(&desc[0])), 0, uintptr(unsafe.Pointer(&d.staging))); hr != 0 {
 		return nil, fmt.Errorf("CreateTexture2D: %#x", hr)
 	}
@@ -338,6 +388,24 @@ func (d *dxgi) capture(wait time.Duration) (img image.Image, fresh bool, err err
 	pitch := int(*(*uint32)(unsafe.Pointer(&mapped[8])))
 
 	w, h := d.bounds.Dx(), d.bounds.Dy()
+	if d.format == formatRGBA16Float {
+		if pitch < w*8 || data == nil {
+			return nil, false, errors.New("Map: bad row pitch")
+		}
+		if time.Since(d.sdrAt) > sdrRecheck {
+			d.updateSDR()
+		}
+		d.turn ^= 1
+		rgba := d.imgs[d.turn]
+		table := d.table
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				table.convertRow(rgba.Pix[y*rgba.Stride:y*rgba.Stride+w*4], unsafe.Slice((*byte)(unsafe.Add(data, y*pitch)), w*8))
+			}
+		})
+		d.have = true
+		return rgba, true, nil
+	}
 	if pitch < w*4 || data == nil {
 		return nil, false, errors.New("Map: bad row pitch")
 	}
@@ -355,6 +423,29 @@ func (d *dxgi) capture(wait time.Duration) (img image.Image, fresh bool, err err
 	})
 	d.have = true
 	return rgba, true, nil
+}
+
+// sdrRecheck is how often HDR capture looks up the SDR white level again,
+// in case it was changed in Windows' settings.
+const sdrRecheck = 2 * time.Second
+
+// updateSDR looks up the SDR white level and rebuilds the conversion table
+// when it changed. Without it, 1.0 (80 nits) is taken as white.
+func (d *dxgi) updateSDR() {
+	d.sdrAt = time.Now()
+	scale, err := sdrWhiteScale(d.gdiName)
+	if err != nil {
+		if d.table == nil {
+			log.Printf("screen capture: no SDR white level for HDR (%v), using 80 nits", err)
+		}
+		scale = 1
+	}
+	if d.table == nil || scale != d.sdr {
+		if d.table != nil {
+			log.Printf("screen capture: SDR white level now %.0f nits", scale*80)
+		}
+		d.sdr, d.table = scale, newSCRGBTable(scale)
+	}
 }
 
 func (d *dxgi) Close() {
