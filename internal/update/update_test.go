@@ -108,9 +108,27 @@ func TestInstall(t *testing.T) {
 	if _, err := os.Stat(newPath); !os.IsNotExist(err) {
 		t.Errorf("download left behind: %v", err)
 	}
+
+	// The kept binary may still be running (the Windows service updates
+	// the host but keeps running the build it started as), so it cannot be
+	// removed: the next update keeps the current one under another name.
+	// A non-empty directory stands in for a file in use.
+	os.Remove(oldPath)
+	if err := os.MkdirAll(filepath.Join(oldPath, "busy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(context.Background(), nil, exe, asset, "dev-7"); err != nil {
+		t.Fatalf("second update with the kept binary in use: %v", err)
+	}
+	if b, _ := os.ReadFile(oldPath + "-2"); string(b) != string(script) {
+		t.Errorf("replaced binary not kept as %s-2: %q", oldPath, b)
+	}
+	os.RemoveAll(oldPath)
 	Cleanup(exe)
-	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
-		t.Errorf("previous binary not cleaned up: %v", err)
+	for _, p := range []string{oldPath, oldPath + "-2"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("previous binary %s not cleaned up: %v", p, err)
+		}
 	}
 }
 
@@ -118,6 +136,9 @@ func TestSidePaths(t *testing.T) {
 	n, o := sidePaths(`C:\Remoter\remoter.exe`)
 	if n != `C:\Remoter\remoter.new.exe` || o != `C:\Remoter\remoter.old.exe` {
 		t.Error(n, o)
+	}
+	if p := oldPaths(`C:\Remoter\remoter.exe`); p[0] != o || p[1] != `C:\Remoter\remoter.old-2.exe` {
+		t.Error(p)
 	}
 }
 

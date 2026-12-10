@@ -272,7 +272,7 @@ func Install(ctx context.Context, client *http.Client, exe string, asset *Asset,
 	if client == nil {
 		client = http.DefaultClient
 	}
-	newPath, oldPath := sidePaths(exe)
+	newPath, _ := sidePaths(exe)
 	os.Remove(newPath)
 	if err := download(ctx, client, asset, newPath); err != nil {
 		os.Remove(newPath)
@@ -282,9 +282,10 @@ func Install(ctx context.Context, client *http.Client, exe string, asset *Asset,
 		os.Remove(newPath)
 		return err
 	}
-	if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	oldPath, err := setAside(exe)
+	if err != nil {
 		os.Remove(newPath)
-		return fmt.Errorf("remove previous version: %w", err)
+		return err
 	}
 	if err := os.Rename(exe, oldPath); err != nil {
 		os.Remove(newPath)
@@ -296,6 +297,32 @@ func Install(ctx context.Context, client *http.Client, exe string, asset *Asset,
 		return fmt.Errorf("move new version in place: %w", err)
 	}
 	return nil
+}
+
+// setAside returns where to keep the binary being replaced: the usual
+// remoter.old.exe, or when a program still runs from the one kept there
+// (Windows will not delete it: the service keeps running the build it
+// started as while it updates the host), the next free remoter.old-N.exe.
+func setAside(exe string) (string, error) {
+	var err error
+	for _, path := range oldPaths(exe) {
+		if err = os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("remove previous version: %w", err)
+}
+
+// oldPaths lists where replaced binaries of exe may be kept: the place
+// sidePaths names, then remoter.old-2.exe and on, for when that is in use.
+func oldPaths(exe string) []string {
+	ext := filepath.Ext(exe)
+	base := strings.TrimSuffix(exe, ext)
+	paths := []string{base + ".old" + ext}
+	for n := 2; n <= 10; n++ {
+		paths = append(paths, fmt.Sprintf("%s.old-%d%s", base, n, ext))
+	}
+	return paths
 }
 
 // sidePaths returns where the download goes and where the replaced binary
@@ -374,13 +401,18 @@ func InstalledVersion(ctx context.Context, exe string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// Cleanup removes the binary replaced by the last update. The process that
-// ran it may take a moment to exit, so it retries for a while.
+// Cleanup removes the binaries replaced by earlier updates. The processes
+// that ran them may take a moment to exit, so it retries for a while.
 func Cleanup(exe string) {
-	_, oldPath := sidePaths(exe)
+	paths := oldPaths(exe)
 	for range 30 {
-		err := os.Remove(oldPath)
-		if err == nil || errors.Is(err, os.ErrNotExist) {
+		left := paths[:0]
+		for _, p := range paths {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				left = append(left, p)
+			}
+		}
+		if paths = left; len(paths) == 0 {
 			return
 		}
 		time.Sleep(time.Second)
