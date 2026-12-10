@@ -243,7 +243,7 @@ func newPhoneApp(cfg viewer.Config, cfgPath, ip string, newDec func() (videoDeco
 	if sdl.GetCurrentVideoDriver() == "" && sdl.Init(sdlInitVideo) != 0 {
 		return nil, fmt.Errorf("start SDL: %s", sdl.GetError())
 	}
-	win := sdl.CreateWindow("Remoter · phone", sdlWindowPosCentered, sdlWindowPosCentered, 560, 900, sdlWindowResizable|sdlWindowAllowHighDPI)
+	win := sdl.CreateWindow("Remoter · phone", sdlWindowPosCentered, sdlWindowPosCentered, 560, 900, sdlWindowResizable|highDPIFlag())
 	if win == 0 {
 		return nil, fmt.Errorf("open window: %s", sdl.GetError())
 	}

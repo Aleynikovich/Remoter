@@ -182,7 +182,7 @@ func newApp(cfg viewer.Config, cfgPath string, fullscreen bool, newDec func() (v
 		return nil, fmt.Errorf("start SDL: %s", sdl.GetError())
 	}
 	log.Printf("display: %s", sdl.GetCurrentVideoDriver())
-	flags := uint32(sdlWindowResizable | sdlWindowAllowHighDPI)
+	flags := sdlWindowResizable | highDPIFlag()
 	if fullscreen {
 		flags |= sdlWindowFullscreenDesktop
 	}
