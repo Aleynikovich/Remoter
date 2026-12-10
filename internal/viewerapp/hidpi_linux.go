@@ -20,7 +20,9 @@ import (
 // much. SDL creates the first viewport before it knows the window's output,
 // so a window opened on the 100% monitor got it too. Without the flag, SDL
 // uses no viewport and Hyprland scales the window itself: right everywhere,
-// a little soft on the fractional display.
+// a little soft on the fractional display. Seen on Hyprland 0.56.2; likely
+// the stale surface size in https://github.com/hyprwm/Hyprland/discussions/17010,
+// so drop this once a fixed Hyprland is common.
 func highDPIFlag() uint32 {
 	if sdl.GetCurrentVideoDriver() != "wayland" || os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") == "" {
 		return sdlWindowAllowHighDPI
