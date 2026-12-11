@@ -238,12 +238,6 @@ func (c *Conn) newID(h func(op uint16, r *reader)) uint32 {
 	return id
 }
 
-func (c *Conn) setHandler(id uint32, h func(op uint16, r *reader)) {
-	c.mu.Lock()
-	c.handlers[id] = h
-	c.mu.Unlock()
-}
-
 // fixed is a wl_fixed_t argument.
 type fixed float64
 

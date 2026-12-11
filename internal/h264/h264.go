@@ -122,10 +122,6 @@ func Load() error {
 	return loadErr
 }
 
-// Ready reports whether Load has finished successfully, without waiting
-// for it.
-func Ready() bool { return ready.Load() }
-
 // Encoder turns screen images of a fixed size into H.264 frames.
 type Encoder struct {
 	enc  unsafe.Pointer // ISVCEncoder*

@@ -433,8 +433,5 @@ func (s *Session) Notifications(open bool) {
 	}
 }
 
-// Rotate turns the phone's screen a quarter.
-func (s *Session) Rotate() { s.send([]byte{msgRotateDevice}) }
-
 // ResetVideo asks for a fresh key frame, after a frame failed to decode.
 func (s *Session) ResetVideo() { s.send([]byte{msgResetVideo}) }
