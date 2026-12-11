@@ -1,7 +1,8 @@
 name: CI
 on:
   push:
-    branches: [main]
+    # Work branches publish dev builds too (release.yml), so test them.
+    branches: [main, "claude/**"]
   pull_request:
 jobs:
   test:

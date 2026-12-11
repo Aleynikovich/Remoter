@@ -54,9 +54,8 @@ type Asset struct {
 }
 
 // Marker is the release file that only builds of the single Remoter app
-// (host and viewer in one) carry. Older host-only and viewer-only builds,
-// which branches that predate it may still publish, lack it, so an app
-// that looks for it never turns back into one of them.
+// (host and viewer in one) carry. Older host-only and viewer-only builds
+// lack it, so an app that looks for it never turns back into one of them.
 const Marker = "remoter-version.txt"
 
 // Series is the build series of the single app.
@@ -104,9 +103,9 @@ func AppChecker(client *http.Client) *Checker {
 const probeMisses = 6
 
 // Latest returns the newest release that carries c.Asset, or nil when this
-// binary is already the newest. Releases without the asset (builds from
-// branches that predate the single binary) are skipped, so they can never
-// replace an updating binary with one that cannot update.
+// binary is already the newest. Releases without the asset (builds that
+// predate the single binary) are skipped, so they can never replace an
+// updating binary with one that cannot update.
 func (c *Checker) Latest(ctx context.Context) (*Release, *Asset, error) {
 	if time.Now().Before(c.limitedUntil) {
 		return c.probe(ctx)

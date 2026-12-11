@@ -3,12 +3,13 @@ name: Release
 # branches publish a numbered dev prerelease so builds can be tried before a
 # version is cut. Every Remoter installs the newest one: it is one program
 # that both shares a computer and views others. remoter-version.txt marks
-# these builds; host-only builds from branches that predate the single app
-# lack it, so an installed app never turns back into one of them.
+# these builds; the updater looks for it, so an installed app never turns
+# back into an older host-only build. Only the newest few dev builds are
+# kept (prune, below).
 on:
   push:
     tags: ["v*"]
-    branches: [main, "claude/**", "!claude/project-thread-yv34xl", "!claude/project-thread-shn7nm"]
+    branches: [main, "claude/**"]
 permissions:
   contents: write
 jobs:
@@ -77,3 +78,23 @@ jobs:
         with:
           files: dist/RemoterSetup.exe
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
+
+  # Keep only the newest five dev builds. Installed copies only ever look
+  # for newer ones, and the updater and install scripts read the first 100
+  # releases, so old ones are just weight.
+  prune:
+    needs: installer
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    concurrency: prune-dev-builds
+    steps:
+      - name: Delete older dev builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' |
+            grep -E '^dev-[0-9]+$' | sort -t- -k2 -rn | tail -n +6 |
+            while read -r tag; do
+              # A build from another branch may have just deleted it.
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || echo "$tag already gone"
+            done
