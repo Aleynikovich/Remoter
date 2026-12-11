@@ -53,7 +53,7 @@ The protocol is in [`internal/protocol`](internal/protocol/protocol.go).
 
 ## Try it
 
-Needs Go 1.24+.
+Needs Go 1.27.5+.
 
 ```sh
 go run ./cmd/remoter                   # relay on :8080 + shares display 0
