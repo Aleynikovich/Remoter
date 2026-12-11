@@ -250,6 +250,9 @@ func main() {
 	done := make(chan struct{})
 	var srv *http.Server
 	if runServer || shareOnly {
+		// The boot service's host never gets Windows Firewall's question,
+		// so without this the home network could not reach it.
+		go ensureFirewall(exe)
 		srv, err = startServer(ctx, *addr, runServer, func() { restart(errStop) })
 		if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errRestart) {
 			return

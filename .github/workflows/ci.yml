@@ -122,6 +122,9 @@ jobs:
           foreach ($lnk in "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Remoter.lnk", "$env:PUBLIC\Desktop\Remoter.lnk") {
             if (-not (Test-Path $lnk)) { "missing shortcut $lnk"; $fail = $true }
           }
+          # The boot service's host never gets Windows Firewall's question.
+          $fw = Get-NetFirewallApplicationFilter -Program "${env:ProgramFiles}\Remoter\remoter.exe" -ErrorAction SilentlyContinue | Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }
+          if ($fw) { $fw | Format-Table DisplayName, Enabled, Profile | Out-String } else { "no firewall rule lets the home network reach Remoter"; $fail = $true }
 
           # A stale copy started again hands over to the installed one.
           $c = Start-Process -PassThru -WindowStyle Hidden "$old\remoter-windows-amd64.exe" "-background -test-pattern"
@@ -137,6 +140,7 @@ jobs:
           "uninstall exit code $($un.ExitCode)"
           foreach ($i in 1..30) { if (-not (Test-Path "${env:ProgramFiles}\Remoter")) { break }; Start-Sleep 1 }
           if (Get-Service Remoter -ErrorAction SilentlyContinue) { "service left behind"; $fail = $true }
+          if (Get-NetFirewallApplicationFilter -Program "${env:ProgramFiles}\Remoter\remoter.exe" -ErrorAction SilentlyContinue) { "firewall rule left behind"; $fail = $true }
           if (Get-Process remoter* -ErrorAction SilentlyContinue) { Show-Remoters; "processes left behind"; $fail = $true }
           if (Test-Path "${env:ProgramFiles}\Remoter") { Get-ChildItem "${env:ProgramFiles}\Remoter"; "files left behind"; $fail = $true }
 

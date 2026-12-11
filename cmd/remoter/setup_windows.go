@@ -122,6 +122,9 @@ func runSetup() error {
 		log.Printf("could not set up starting at sign-in: %v", err)
 	}
 	setUninstallVersion(version())
+	// The host started below adds it too; doing it here puts any failure
+	// in the installer's log.
+	ensureFirewall(exe)
 
 	if err := installService(); err != nil {
 		log.Printf("could not install the boot service: %v", err)
@@ -152,6 +155,7 @@ func runUnsetup() error {
 	if err != nil {
 		return err
 	}
+	removeFirewallRule(exe)
 	// Only drop the sign-in entry if it starts this copy.
 	if k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE|registry.SET_VALUE); err == nil {
 		if v, _, err := k.GetStringValue(runValue); err == nil && strings.Contains(strings.ToLower(v), strings.ToLower(exe)) {

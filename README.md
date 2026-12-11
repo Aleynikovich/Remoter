@@ -94,6 +94,15 @@ still holds the port, the new one waits and takes over once that is closed.
 `remoter -stop` stops it (`-stop -no-autostart` also stops starting it at
 login), and `-console` runs it in the window as before.
 
+With administrator rights (installed, or started where that takes no
+prompt) Remoter adds a Windows Firewall rule for itself, "Remoter (home
+network and Tailscale)", so other computers can find and reach it. Without
+the rule, Windows drops every connection to the copy the boot service starts,
+because it never asks about a program that runs as the system account. The
+rule lets in this computer's own networks, private addresses and Tailscale,
+not the internet, and uninstalling removes it. Turning it off in Windows
+Firewall sticks: Remoter does not turn it back on.
+
 ### Updates
 
 Release builds (from the [releases page](https://github.com/aleynikovich/remoter/releases))
