@@ -19,14 +19,18 @@ import (
 // wrong password.
 //
 // On the secure desktop (sign-in, lock and UAC screens) the guard therefore
-// drops keys that type text, while Enter, Esc, Tab, arrows, Backspace,
-// Ctrl+Alt+Del and the mouse keep working, and it lets through only a few
-// Enter presses per window of time, so Remoter alone can never reach the
-// lockout threshold.
+// drops keys that type text until someone clicks that screen: a click is
+// what a person does to sign in (the PIN or password box), and keys meant
+// for a window that has gone never come with one. Any change of screen
+// turns typing off again. Enter, Esc, Tab, arrows, Backspace, Ctrl+Alt+Del
+// and the mouse always work, and only a few Enter presses per window of
+// time get through, so Remoter alone can never reach the lockout threshold.
 type signinGuard struct {
 	now     func() time.Time
 	enters  []time.Time // recent Enter presses let through on the secure desktop
 	dropped bool        // a "dropped" line was logged since the last allowed key
+	desktop string      // the desktop the previous input went to
+	typing  bool        // a click on this secure desktop turned typing on
 }
 
 const (
@@ -40,13 +44,23 @@ func secureDesktop(name string) bool { return strings.EqualFold(name, "Winlogon"
 
 // allow reports whether in may be applied on the given desktop.
 func (g *signinGuard) allow(desktop string, in protocol.Input) bool {
-	if !secureDesktop(desktop) || in.Kind != "keydown" {
+	if desktop != g.desktop {
+		g.desktop, g.typing = desktop, false
+	}
+	if !secureDesktop(desktop) {
+		return true
+	}
+	if in.Kind == "mousedown" && !g.typing {
+		g.typing, g.dropped = true, false
+		log.Printf("input: typing on the sign-in screen is on (clicked)")
+	}
+	if in.Kind != "keydown" {
 		// Key releases always pass, so a key held before the screen
 		// changed is never left stuck down.
 		return true
 	}
-	if typesText(in) {
-		g.drop("typing is off on the sign-in screen so it cannot lock the account")
+	if typesText(in) && !g.typing {
+		g.drop("typing on the sign-in screen is off until you click it, so keys meant for another window cannot lock the account")
 		return false
 	}
 	if in.Code == "Enter" || in.Code == "NumpadEnter" || in.Key == "Enter" {

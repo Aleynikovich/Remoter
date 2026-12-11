@@ -54,3 +54,30 @@ func TestSigninGuardLimitsEnter(t *testing.T) {
 		t.Fatal("Enter after the window dropped")
 	}
 }
+
+func TestSigninGuardTypesAfterAClick(t *testing.T) {
+	var g signinGuard
+	digit := protocol.Input{Kind: "keydown", Key: "1", Code: "Digit1"}
+	click := protocol.Input{Kind: "mousedown", Button: 0}
+	if g.allow("Winlogon", digit) {
+		t.Fatal("typing on the lock screen allowed before a click")
+	}
+	if !g.allow("Winlogon", click) {
+		t.Fatal("click on the lock screen dropped")
+	}
+	if !g.allow("Winlogon", digit) {
+		t.Fatal("typing on the lock screen dropped after a click")
+	}
+
+	// Signing in and locking again (a new screen) turns typing off.
+	g.allow("Default", digit)
+	if g.allow("Winlogon", digit) {
+		t.Fatal("typing still on after the screen changed")
+	}
+
+	// A click before the screen locked does not count.
+	g.allow("Default", click)
+	if g.allow("Winlogon", digit) {
+		t.Fatal("a click on the normal desktop turned typing on for the lock screen")
+	}
+}
