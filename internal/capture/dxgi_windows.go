@@ -179,6 +179,12 @@ const (
 )
 
 // comCall calls method slot of the COM object obj and returns its HRESULT.
+// Pointers that callers convert to uintptr in args (out-parameters on
+// their stack) must stay put while Windows writes through them;
+// go:uintptrescapes moves them to the heap and keeps them alive for the
+// call, which a plain ...uintptr helper does not.
+//
+//go:uintptrescapes
 func comCall(obj unsafe.Pointer, slot int, args ...uintptr) uint32 {
 	vtbl := *(*unsafe.Pointer)(obj)
 	fn := *(*uintptr)(unsafe.Add(vtbl, slot*int(unsafe.Sizeof(uintptr(0)))))

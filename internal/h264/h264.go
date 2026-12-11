@@ -282,6 +282,13 @@ func (e *Encoder) Close() {
 	e.enc = nil
 }
 
+// call calls method slot of the OpenH264 encoder.
+// Pointers that callers convert to uintptr in args (out-parameters on
+// their stack) must stay put while OpenH264 writes through them;
+// go:uintptrescapes moves them to the heap and keeps them alive for the
+// call, which a plain ...uintptr helper does not.
+//
+//go:uintptrescapes
 func (e *Encoder) call(slot int, args ...uintptr) uintptr {
 	r, _, _ := purego.SyscallN(e.fns[slot], append([]uintptr{uintptr(e.enc)}, args...)...)
 	return uintptr(int32(r))
